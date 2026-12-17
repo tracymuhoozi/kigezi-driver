@@ -1,11 +1,13 @@
+import { Alert } from 'react-native';
 import { create } from 'zustand';
 
-import { PLACES, type Place } from '@/data/places';
-import { estimateFare } from '@/utils/fare';
+import type { Place } from '@/data/places';
+import { apiRequest } from '@/features/api';
 
 export type RideType = 'ride' | 'delivery';
 
 export const DRIVER_SHARE = 0.85; 
+
 export type RideRequest = {
   id: string;
   rider: string;
@@ -29,124 +31,241 @@ export type CompletedDriverTrip = {
   completedAt: string;
 };
 
+export type DriverProfile = {
+  name: string;
+  vehicle: string;
+  plate: string;
+  rating: number;
+  trips: number;
+};
+
 type DriverState = {
   online: boolean;
+  profile: DriverProfile | null;
   request: RideRequest | null;
   active: { request: RideRequest; stage: TripStage } | null;
   earningsToday: number;
   tripsToday: number;
   history: CompletedDriverTrip[];
+  loadDriver: () => Promise<void>;
   goOnline: () => void;
   goOffline: () => void;
   declineRequest: () => void;
   acceptRequest: () => void;
   advanceTrip: () => void;
+  reset: () => void;
 };
 
-const RIDERS = ['Aine Tumwesigye', 'Mugisha Peter', 'Akello Sarah', 'Nuwagaba Ruth', 'Kyomuhendo Brian'];
+type ServerTrip = {
+  id: number;
+  type: RideType;
+  pickup_name: string;
+  pickup_lat: number;
+  pickup_lng: number;
+  destination_name: string;
+  destination_lat: number;
+  destination_lng: number;
+  fare: number;
+  distance_km: number;
+  stage: string;
+  rider_name: string | null;
+  completed_at: string | null;
+};
 
-function pick<T>(items: T[]): T {
-  return items[Math.floor(Math.random() * items.length)];
+type ServerMe = {
+  full_name: string;
+  vehicle: string;
+  plate: string;
+  rating: number;
+  trips_count: number;
+  is_online: boolean;
+};
+
+const POLL_MS = 3000;
+
+const NEXT_STAGE: Record<TripStage, TripStage | 'completed'> = {
+  to_pickup: 'arrived',
+  arrived: 'in_progress',
+  in_progress: 'completed',
+};
+
+let pollTimer: ReturnType<typeof setInterval> | null = null;
+
+function stopPolling() {
+  if (pollTimer) clearInterval(pollTimer);
+  pollTimer = null;
 }
 
-function makeRequest(): RideRequest {
-  const pickup = pick(PLACES);
-  let destination = pick(PLACES);
-  while (destination.id === pickup.id) destination = pick(PLACES);
+function toPlace(id: string, name: string, latitude: number, longitude: number) {
+  return { id, name, area: '', latitude, longitude };
+}
 
-  const type: RideType = Math.random() < 0.2 ? 'delivery' : 'ride';
-  const { distanceKm, total } = estimateFare(pickup, destination, type);
-
+function toRequest(t: ServerTrip): RideRequest {
   return {
-    id: `req_${Date.now()}`,
-    rider: pick(RIDERS),
-    type,
-    pickup,
-    destination,
-    distanceKm,
-    fare: total,
+    id: String(t.id),
+    rider: t.rider_name ?? 'Rider',
+    type: t.type,
+    pickup: toPlace(`pickup-${t.id}`, t.pickup_name, t.pickup_lat, t.pickup_lng),
+    destination: toPlace(`destination-${t.id}`, t.destination_name, t.destination_lat, t.destination_lng),
+    distanceKm: t.distance_km,
+    fare: t.fare,
   };
 }
 
-let requestTimer: ReturnType<typeof setTimeout> | null = null;
-
-function clearRequestTimer() {
-  if (requestTimer) clearTimeout(requestTimer);
-  requestTimer = null;
+function toHistory(t: ServerTrip): CompletedDriverTrip {
+  return {
+    id: String(t.id),
+    rider: t.rider_name ?? 'Rider',
+    type: t.type,
+    pickupName: t.pickup_name,
+    destinationName: t.destination_name,
+    fare: t.fare,
+    earned: Math.round(t.fare * DRIVER_SHARE),
+    completedAt: t.completed_at ?? new Date().toISOString(),
+  };
 }
 
-function scheduleRequest(delay: number) {
-  clearRequestTimer();
-  requestTimer = setTimeout(() => {
-    const { online, active, request } = useDriverStore.getState();
-    if (online && !active && !request) {
-      useDriverStore.setState({ request: makeRequest() });
-    }
-  }, delay);
+function summarise(history: CompletedDriverTrip[]) {
+  const today = new Date().toDateString();
+  const todays = history.filter((h) => new Date(h.completedAt).toDateString() === today);
+  return {
+    earningsToday: todays.reduce((sum, h) => sum + h.earned, 0),
+    tripsToday: todays.length,
+  };
 }
 
 export const useDriverStore = create<DriverState>((set, get) => ({
   online: false,
+  profile: null,
   request: null,
   active: null,
   earningsToday: 0,
   tripsToday: 0,
   history: [],
 
+  loadDriver: async () => {
+    try {
+      const me = await apiRequest<ServerMe>('GET', '/me');
+      set({
+        online: me.is_online,
+        profile: {
+          name: me.full_name,
+          vehicle: me.vehicle,
+          plate: me.plate,
+          rating: me.rating,
+          trips: me.trips_count,
+        },
+      });
+      await refreshHistory();
+      if (me.is_online) startPolling();
+    } catch (error) {
+      Alert.alert('Could not load your details', error instanceof Error ? error.message : 'Please try again.');
+    }
+  },
+
   goOnline: () => {
-    set({ online: true });
-    scheduleRequest(3000);
+    apiRequest('POST', '/driver/status', { online: true })
+      .then(() => {
+        set({ online: true });
+        startPolling();
+      })
+      .catch((error: Error) => Alert.alert('Could not go online', error.message));
   },
 
   goOffline: () => {
-    clearRequestTimer();
+    stopPolling();
     set({ online: false, request: null });
+    apiRequest('POST', '/driver/status', { online: false }).catch(() => {});
   },
 
   declineRequest: () => {
+    const request = get().request;
     set({ request: null });
-    if (get().online) scheduleRequest(4000);
+    if (request) {
+      apiRequest('POST', `/trips/${request.id}/decline`).catch(() => {});
+    }
   },
 
   acceptRequest: () => {
     const request = get().request;
     if (!request) return;
-    clearRequestTimer();
-    set({ request: null, active: { request, stage: 'to_pickup' } });
+
+    apiRequest<ServerTrip>('POST', `/trips/${request.id}/accept`)
+      .then((data) => {
+        set({ request: null, active: { request: toRequest(data), stage: 'to_pickup' } });
+      })
+      .catch((error: Error) => {
+        set({ request: null });
+        Alert.alert('Could not accept this trip', error.message);
+      });
   },
 
   advanceTrip: () => {
     const active = get().active;
     if (!active) return;
+    const next = NEXT_STAGE[active.stage];
 
-    if (active.stage === 'to_pickup') {
-      set({ active: { ...active, stage: 'arrived' } });
-    } else if (active.stage === 'arrived') {
-      set({ active: { ...active, stage: 'in_progress' } });
-    } else {
-      const { request } = active;
-      const earned = Math.round(request.fare * DRIVER_SHARE);
+    apiRequest<ServerTrip>('POST', `/trips/${active.request.id}/stage`, { stage: next })
+      .then(async () => {
+        if (next === 'completed') {
+          set({ active: null });
+          await refreshHistory();
+        } else {
+          set({ active: { ...active, stage: next } });
+        }
+      })
+      .catch((error: Error) => Alert.alert('Could not update the trip', error.message));
+  },
 
-      set((state) => ({
-        active: null,
-        earningsToday: state.earningsToday + earned,
-        tripsToday: state.tripsToday + 1,
-        history: [
-          {
-            id: request.id,
-            rider: request.rider,
-            type: request.type,
-            pickupName: request.pickup.name,
-            destinationName: request.destination.name,
-            fare: request.fare,
-            earned,
-            completedAt: new Date().toISOString(),
-          },
-          ...state.history,
-        ],
-      }));
-
-      if (get().online) scheduleRequest(4000);
-    }
+  reset: () => {
+    stopPolling();
+    set({
+      online: false,
+      profile: null,
+      request: null,
+      active: null,
+      earningsToday: 0,
+      tripsToday: 0,
+      history: [],
+    });
   },
 }));
+
+async function refreshHistory() {
+  const trips = await apiRequest<ServerTrip[]>('GET', '/driver/trips');
+  const history = trips.map(toHistory);
+  useDriverStore.setState({ history, ...summarise(history) });
+}
+
+async function checkOffers() {
+  try {
+    const data = await apiRequest<ServerTrip | null>('GET', '/driver/offer');
+    const state = useDriverStore.getState();
+
+    if (!data) {
+      if (state.active) {
+        useDriverStore.setState({ active: null });
+        await refreshHistory();
+      }
+      if (state.request) useDriverStore.setState({ request: null });
+      return;
+    }
+
+    if (data.stage === 'searching') {
+      if (!state.active) useDriverStore.setState({ request: toRequest(data) });
+    } else {
+      useDriverStore.setState({
+        active: { request: toRequest(data), stage: data.stage as TripStage },
+        request: null,
+      });
+    }
+  } catch {
+    // Try again on the next check.
+  }
+}
+
+function startPolling() {
+  if (pollTimer) return;
+  checkOffers();
+  pollTimer = setInterval(checkOffers, POLL_MS);
+}

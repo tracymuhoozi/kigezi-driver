@@ -5,8 +5,10 @@ import { RequestCard } from '@/components/RequestCard';
 import { type TripStage, useDriverStore } from '@/features/driver/driverStore';
 import { colors, fonts, radius, spacing, text } from '@/theme';
 import { formatUgx } from '@/utils/fare';
+import { useEffect } from 'react';
 import { StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
+
 
 const STAGE_TEXT: Record<TripStage, string> = {
   to_pickup: 'Heading to pickup',
@@ -31,6 +33,11 @@ export default function DriverHomeScreen() {
   const acceptRequest = useDriverStore((state) => state.acceptRequest);
   const declineRequest = useDriverStore((state) => state.declineRequest);
   const advanceTrip = useDriverStore((state) => state.advanceTrip);
+  const loadDriver = useDriverStore((state) => state.loadDriver);
+
+  useEffect(() => {
+    loadDriver();
+  }, []);
 
   return (
     <View style={styles.screen}>

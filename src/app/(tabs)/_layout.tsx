@@ -1,8 +1,14 @@
-import { colors } from '@/theme';
 import { Ionicons } from '@expo/vector-icons';
-import { Tabs } from 'expo-router';
+import { Redirect, Tabs } from 'expo-router';
+
+import { useAuthStore } from '@/features/auth/authStore';
+import { colors } from '@/theme';
 
 export default function TabsLayout() {
+  const user = useAuthStore((state) => state.user);
+
+  if (!user) return <Redirect href="/" />;
+
   return (
     <Tabs
       screenOptions={{
@@ -13,7 +19,7 @@ export default function TabsLayout() {
       }}
     >
       <Tabs.Screen
-        name="index"
+        name="home"
         options={{
           title: 'Online',
           tabBarIcon: ({ focused }) => (
@@ -52,4 +58,5 @@ export default function TabsLayout() {
         }}
       />
     </Tabs>
-  );}
+  );
+}

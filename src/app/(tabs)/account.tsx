@@ -1,19 +1,26 @@
 import { Ionicons } from '@expo/vector-icons';
-import { Alert, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { router } from 'expo-router';
+import { ScrollView, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { OutlineButton } from '@/components/OutlineButton';
+import { useAuthStore } from '@/features/auth/authStore';
+import { useDriverStore } from '@/features/driver/driverStore';
 import { colors, fonts, radius, spacing, text } from '@/theme';
-
-const DRIVER = {
-  name: 'Byamukama Joseph',
-  phone: '+256 772 000 000',
-  vehicle: 'Boda boda',
-  plate: 'UFE 234K',
-  rating: 4.8,
-};
+import { formatUgandaPhone } from '@/utils/phone';
 
 export default function DriverAccountScreen() {
+  const user = useAuthStore((state) => state.user);
+  const signOut = useAuthStore((state) => state.signOut);
+  const profile = useDriverStore((state) => state.profile);
+  const reset = useDriverStore((state) => state.reset);
+
+  function handleSignOut() {
+    reset();
+    signOut();
+    router.replace('/');
+  }
+
   return (
     <SafeAreaView style={styles.screen} edges={['top']}>
       <ScrollView contentContainerStyle={styles.content}>
@@ -24,36 +31,32 @@ export default function DriverAccountScreen() {
             <Ionicons name="person" size={28} color={colors.primary} />
           </View>
           <View style={styles.flex}>
-            <Text style={text.h2}>{DRIVER.name}</Text>
-            <Text style={text.body}>{DRIVER.phone}</Text>
-            <Text style={text.caption}>★ {DRIVER.rating.toFixed(1)} rating</Text>
+            <Text style={text.h2}>{profile?.name || user?.fullName || 'Driver'}</Text>
+            <Text style={text.body}>{user ? formatUgandaPhone(user.phone) : ''}</Text>
+            <Text style={text.caption}>★ {(profile?.rating ?? 5).toFixed(1)} rating</Text>
           </View>
         </View>
 
         <Text style={[text.h2, styles.section]}>Vehicle</Text>
-        <Info label="Type" value={DRIVER.vehicle} />
-        <Info label="Plate" value={DRIVER.plate} />
+        <Info label="Type" value={profile?.vehicle || 'Not set'} />
+        <Info label="Plate" value={profile?.plate || 'Not set'} />
 
-        <Text style={[text.h2, styles.section]}>Documents</Text>
-        <Info label="Driving permit" value="Verified" good />
-        <Info label="Boda insurance" value="Expires in 45 days" />
+        <Text style={[text.h2, styles.section]}>Trips</Text>
+        <Info label="Completed trips" value={String(profile?.trips ?? 0)} />
 
         <View style={styles.signOut}>
-          <OutlineButton
-            title="Sign out"
-            onPress={() => Alert.alert('Sign out', 'Sign-in is added with the backend.')}
-          />
+          <OutlineButton title="Sign out" onPress={handleSignOut} />
         </View>
       </ScrollView>
     </SafeAreaView>
   );
 }
 
-function Info({ label, value, good }: { label: string; value: string; good?: boolean }) {
+function Info({ label, value }: { label: string; value: string }) {
   return (
     <View style={styles.infoRow}>
       <Text style={text.body}>{label}</Text>
-      <Text style={[styles.infoValue, good && styles.good]}>{value}</Text>
+      <Text style={styles.infoValue}>{value}</Text>
     </View>
   );
 }
@@ -62,7 +65,6 @@ const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: colors.background },
   content: { padding: spacing.lg, paddingBottom: spacing.xl },
   flex: { flex: 1 },
-
   profile: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -80,7 +82,6 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-
   section: { marginTop: spacing.lg, marginBottom: spacing.sm },
   infoRow: {
     flexDirection: 'row',
@@ -91,7 +92,5 @@ const styles = StyleSheet.create({
     borderBottomColor: colors.border,
   },
   infoValue: { fontFamily: fonts.semibold, fontSize: 15, color: colors.textPrimary },
-  good: { color: colors.success },
-
   signOut: { marginTop: spacing.xl },
 });
